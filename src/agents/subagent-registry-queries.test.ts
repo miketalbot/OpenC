@@ -175,6 +175,25 @@ describe("subagent registry query regressions", () => {
     expect(countActiveRunsForSessionFromRuns(runs, "agent:main:main")).toBe(0);
   });
 
+  it("does not count deep-think jobs against active run quota", () => {
+    const runs = toRunMap([
+      makeRun({
+        runId: "run-normal",
+        childSessionKey: "agent:main:subagent:normal",
+        requesterSessionKey: "agent:main:main",
+      }),
+      makeRun({
+        runId: "run-deep-think",
+        childSessionKey: "agent:main:subagent:deep-think",
+        requesterSessionKey: "agent:main:main",
+        deepThinkState: "running",
+        suppressAnnounceReason: "deep-think",
+      }),
+    ]);
+
+    expect(countActiveRunsForSessionFromRuns(runs, "agent:main:main")).toBe(1);
+  });
+
   it("scopes direct child listings to the requester run window when requesterRunId is provided", () => {
     const requesterSessionKey = "agent:main:subagent:orchestrator";
     const runs = toRunMap([

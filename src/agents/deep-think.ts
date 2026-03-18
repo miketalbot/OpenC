@@ -1,7 +1,17 @@
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { OpenClawConfig } from "../config/config.js";
+import { abortEmbeddedPiRun } from "../agents/pi-embedded.js";
+import { loadConfig, type OpenClawConfig } from "../config/config.js";
+import {
+  loadSessionStore,
+  resolveSessionStoreEntry,
+  resolveStorePath,
+} from "../config/sessions.js";
 import { callGateway } from "../gateway/call.js";
-import { isCronSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
+import {
+  isCronSessionKey,
+  isSubagentSessionKey,
+  resolveAgentIdFromSessionKey,
+} from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { normalizeDeliveryContext, type DeliveryContext } from "../utils/delivery-context.js";
@@ -89,6 +99,23 @@ function isVisibleDeepThinkRun(entry: SubagentRunRecord): boolean {
   return entry.deepThinkState !== undefined || entry.suppressAnnounceReason === "deep-think";
 }
 
+function resolveDeepThinkChildSessionId(childSessionKey: string): string | undefined {
+  const key = childSessionKey.trim();
+  if (!key) {
+    return undefined;
+  }
+  try {
+    const cfg = loadConfig();
+    const agentId = resolveAgentIdFromSessionKey(key);
+    const storePath = resolveStorePath(cfg.session?.store, { agentId });
+    const store = loadSessionStore(storePath);
+    const resolved = resolveSessionStoreEntry({ store, sessionKey: key }).existing;
+    return resolved?.sessionId?.trim() || key;
+  } catch {
+    return key;
+  }
+}
+
 export function countRunningDeepThinkRunsForRequester(requesterSessionKey: string): number {
   const key = requesterSessionKey.trim();
   if (!key) {
@@ -103,6 +130,8 @@ export function interruptDeepThinkJobsForRequester(params: {
   requesterSessionKey: string;
   reason: DeepThinkInterruptReason;
   deleteSession?: (childSessionKey: string) => Promise<void> | void;
+  abortRun?: (sessionId: string) => boolean;
+  resolveSessionId?: (childSessionKey: string) => string | undefined;
 }): number {
   const requesterSessionKey = params.requesterSessionKey.trim();
   if (!requesterSessionKey) {
@@ -158,6 +187,17 @@ export function interruptDeepThinkJobsForRequester(params: {
       continue;
     }
     updated += 1;
+    const abortRun = params.abortRun ?? abortEmbeddedPiRun;
+    const sessionId =
+      params.resolveSessionId?.(entry.childSessionKey) ??
+      resolveDeepThinkChildSessionId(entry.childSessionKey);
+    if (sessionId) {
+      try {
+        abortRun(sessionId);
+      } catch {
+        // Best-effort cleanup only.
+      }
+    }
     const deleteSession =
       params.deleteSession ??
       ((childSessionKey: string) =>

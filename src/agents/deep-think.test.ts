@@ -12,6 +12,8 @@ const spawnSubagentDirectMock = vi.fn(async () => ({
 }));
 
 const deleteSessionMock = vi.fn(async () => undefined);
+const abortRunMock = vi.fn(() => true);
+const resolveSessionIdMock = vi.fn(() => "session-deep-think");
 
 import { isDeepThinkTerminalState, transitionDeepThinkState } from "./deep-think-policy.js";
 import { maybeScheduleDeepThinkJob, interruptDeepThinkJobsForRequester } from "./deep-think.js";
@@ -28,6 +30,8 @@ describe("deep-think orchestration", () => {
   beforeEach(async () => {
     spawnSubagentDirectMock.mockClear();
     deleteSessionMock.mockClear();
+    abortRunMock.mockClear();
+    resolveSessionIdMock.mockClear();
     tempStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-deep-think-"));
     process.env.OPENCLAW_STATE_DIR = tempStateDir;
     resetSubagentRegistryForTests({ persist: false });
@@ -151,5 +155,38 @@ describe("deep-think orchestration", () => {
       suppressAnnounceReason: "deep-think",
     });
     expect(typeof visible[0]?.cleanupCompletedAt).toBe("number");
+  });
+
+  it("aborts the underlying embedded run before deep-think cleanup", async () => {
+    addSubagentRunForTests({
+      runId: "run-deep-think",
+      childSessionKey: "agent:main:subagent:deep-think",
+      controllerSessionKey: "agent:main:main",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      task: "deep-think",
+      cleanup: "keep",
+      createdAt: Date.now() - 10,
+      startedAt: Date.now() - 9,
+      deepThinkState: "running",
+      deepThinkRequesterSessionKey: "agent:main:main",
+      deepThinkConfigRevision: "rev-1",
+      deepThinkPrompt: "surface missing follow-up risks",
+      deepThinkPolicyVersion: 1,
+      suppressAnnounceReason: "deep-think",
+    });
+
+    const interrupted = interruptDeepThinkJobsForRequester({
+      requesterSessionKey: "agent:main:main",
+      reason: "canceled",
+      abortRun: abortRunMock,
+      resolveSessionId: resolveSessionIdMock,
+      deleteSession: deleteSessionMock,
+    });
+
+    expect(interrupted).toBe(1);
+    expect(resolveSessionIdMock).toHaveBeenCalledWith("agent:main:subagent:deep-think");
+    expect(abortRunMock).toHaveBeenCalledWith("session-deep-think");
+    expect(deleteSessionMock).toHaveBeenCalledWith("agent:main:subagent:deep-think");
   });
 });

@@ -150,6 +150,9 @@ export function countActiveRunsForSessionFromRuns(
     if (resolveControllerSessionKey(entry) !== key) {
       continue;
     }
+    if (isDeepThinkRun(entry)) {
+      continue;
+    }
     if (typeof entry.endedAt !== "number") {
       count += 1;
       continue;
