@@ -132,6 +132,16 @@ export function isTtsSupported(): boolean {
 }
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
+let currentAudio: HTMLAudioElement | null = null;
+let remoteTtsResolver:
+  | ((text: string) => Promise<{ audioUrl?: string | null } | null>)
+  | null = null;
+
+export function setRemoteTtsResolver(
+  resolver: ((text: string) => Promise<{ audioUrl?: string | null } | null>) | null,
+): void {
+  remoteTtsResolver = resolver;
+}
 
 export function speakText(
   text: string,
@@ -179,6 +189,88 @@ export function speakText(
   return true;
 }
 
+export async function speakAudioUrl(
+  url: string,
+  opts?: {
+    onStart?: () => void;
+    onEnd?: () => void;
+    onError?: (error: string) => void;
+  },
+): Promise<boolean> {
+  const cleaned = url.trim();
+  if (!cleaned) {
+    opts?.onError?.("Missing audio URL");
+    return false;
+  }
+
+  stopTts();
+
+  const audio = new Audio(cleaned);
+  currentAudio = audio;
+
+  audio.addEventListener("play", () => opts?.onStart?.(), { once: true });
+  audio.addEventListener(
+    "ended",
+    () => {
+      if (currentAudio === audio) {
+        currentAudio = null;
+      }
+      opts?.onEnd?.();
+    },
+    { once: true },
+  );
+  audio.addEventListener(
+    "error",
+    () => {
+      if (currentAudio === audio) {
+        currentAudio = null;
+      }
+      opts?.onError?.("audio playback failed");
+    },
+    { once: true },
+  );
+
+  try {
+    await audio.play();
+    return true;
+  } catch (err) {
+    if (currentAudio === audio) {
+      currentAudio = null;
+    }
+    opts?.onError?.(err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+export async function speakPreferredText(
+  text: string,
+  opts?: {
+    onStart?: () => void;
+    onEnd?: () => void;
+    onError?: (error: string) => void;
+  },
+): Promise<boolean> {
+  const cleaned = stripMarkdown(text);
+  if (!cleaned.trim()) {
+    return false;
+  }
+
+  if (remoteTtsResolver) {
+    try {
+      const result = await remoteTtsResolver(cleaned);
+      const audioUrl = result?.audioUrl?.trim();
+      if (audioUrl) {
+        const started = await speakAudioUrl(audioUrl, opts);
+        if (started) {
+          return true;
+        }
+      }
+    } catch {}
+  }
+
+  return speakText(cleaned, opts);
+}
+
 export function stopTts(): void {
   if (currentUtterance) {
     currentUtterance = null;
@@ -186,10 +278,17 @@ export function stopTts(): void {
   if (isTtsSupported()) {
     speechSynthesis.cancel();
   }
+  if (currentAudio) {
+    const audio = currentAudio;
+    currentAudio = null;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  }
 }
 
 export function isTtsSpeaking(): boolean {
-  return isTtsSupported() && speechSynthesis.speaking;
+  return (isTtsSupported() && speechSynthesis.speaking) || Boolean(currentAudio && !currentAudio.paused);
 }
 
 /** Strip common markdown syntax for cleaner speech output. */

@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import { loadConfig } from "../../config/config.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import { listSpeechProviders, normalizeSpeechProviderId } from "../../tts/provider-registry.js";
 import {
   OPENAI_TTS_MODELS,
@@ -82,8 +84,12 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const channel = typeof params.channel === "string" ? params.channel.trim() : undefined;
       const result = await textToSpeech({ text, cfg, channel });
       if (result.success && result.audioPath) {
+        const audioBuffer = await fs.readFile(result.audioPath);
+        const saved = await saveMediaBuffer(audioBuffer, undefined, "");
+        await fs.rm(result.audioPath).catch(() => {});
         respond(true, {
           audioPath: result.audioPath,
+          audioUrl: `/media/${saved.id}`,
           provider: result.provider,
           outputFormat: result.outputFormat,
           voiceCompatible: result.voiceCompatible,

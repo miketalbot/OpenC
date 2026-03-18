@@ -15,7 +15,7 @@ import {
   formatReasoningMarkdown,
 } from "./message-extract.ts";
 import { isToolResultMessage, normalizeRoleForGrouping } from "./message-normalizer.ts";
-import { isTtsSupported, speakText, stopTts, isTtsSpeaking } from "./speech.ts";
+import { isTtsSupported, speakPreferredText, stopTts, isTtsSpeaking } from "./speech.ts";
 import { extractToolCards, renderToolCardSidebar } from "./tool-cards.ts";
 
 type ImageBlock = {
@@ -413,7 +413,7 @@ function renderTtsButton(group: MessageGroup) {
         }
         btn.classList.add("chat-tts-btn--active");
         btn.title = "Stop speaking";
-        speakText(text, {
+        void speakPreferredText(text, {
           onEnd: () => {
             if (btn.isConnected) {
               btn.classList.remove("chat-tts-btn--active");

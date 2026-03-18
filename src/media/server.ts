@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import type { Server } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import express, { type Express } from "express";
 import { danger } from "../globals.js";
 import { SafeOpenError, readFileWithinRoot } from "../infra/fs-safe.js";
@@ -30,66 +30,9 @@ export function attachMediaRoutes(
   ttlMs = DEFAULT_TTL_MS,
   _runtime: RuntimeEnv = defaultRuntime,
 ) {
-  const mediaDir = getMediaDir();
-
   app.get("/media/:id", async (req, res) => {
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    const id = req.params.id;
-    if (!isValidMediaId(id)) {
-      res.status(400).send("invalid path");
-      return;
-    }
-    try {
-      const {
-        buffer: data,
-        realPath,
-        stat,
-      } = await readFileWithinRoot({
-        rootDir: mediaDir,
-        relativePath: id,
-        maxBytes: MAX_MEDIA_BYTES,
-      });
-      if (Date.now() - stat.mtimeMs > ttlMs) {
-        await fs.rm(realPath).catch(() => {});
-        res.status(410).send("expired");
-        return;
-      }
-      const mime = await detectMime({ buffer: data, filePath: realPath });
-      if (mime) {
-        res.type(mime);
-      }
-      res.send(data);
-      // best-effort single-use cleanup after response ends
-      res.on("finish", () => {
-        const cleanup = () => {
-          void fs.rm(realPath).catch(() => {});
-        };
-        // Tests should not pay for time-based cleanup delays.
-        if (process.env.VITEST || process.env.NODE_ENV === "test") {
-          queueMicrotask(cleanup);
-          return;
-        }
-        setTimeout(cleanup, 50);
-      });
-    } catch (err) {
-      if (err instanceof SafeOpenError) {
-        if (err.code === "outside-workspace") {
-          res.status(400).send("file is outside workspace root");
-          return;
-        }
-        if (err.code === "invalid-path") {
-          res.status(400).send("invalid path");
-          return;
-        }
-        if (err.code === "not-found") {
-          res.status(404).send("not found");
-          return;
-        }
-        if (err.code === "too-large") {
-          res.status(413).send("too large");
-          return;
-        }
-      }
+    const handled = await handleMediaHttpRequest(req, res, ttlMs);
+    if (!handled) {
       res.status(404).send("not found");
     }
   });
@@ -98,6 +41,90 @@ export function attachMediaRoutes(
   setInterval(() => {
     void cleanOldMedia(ttlMs, { recursive: false });
   }, ttlMs).unref();
+}
+
+export async function handleMediaHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ttlMs = DEFAULT_TTL_MS,
+): Promise<boolean> {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  const urlRaw = req.url;
+  if (!urlRaw) {
+    return false;
+  }
+  const url = new URL(urlRaw, "http://localhost");
+  const pathname = url.pathname;
+  if (!pathname.startsWith("/media/")) {
+    return false;
+  }
+  const id = pathname.slice("/media/".length);
+  if (!isValidMediaId(id)) {
+    res.statusCode = 400;
+    res.end("invalid path");
+    return true;
+  }
+  try {
+    const mediaDir = getMediaDir();
+    const {
+      buffer: data,
+      realPath,
+      stat,
+    } = await readFileWithinRoot({
+      rootDir: mediaDir,
+      relativePath: id,
+      maxBytes: MAX_MEDIA_BYTES,
+    });
+    if (Date.now() - stat.mtimeMs > ttlMs) {
+      await fs.rm(realPath).catch(() => {});
+      res.statusCode = 410;
+      res.end("expired");
+      return true;
+    }
+    const mime = await detectMime({ buffer: data, filePath: realPath });
+    if (mime) {
+      res.setHeader("Content-Type", mime);
+    }
+    res.statusCode = 200;
+    res.end(data);
+    res.on("finish", () => {
+      const cleanup = () => {
+        void fs.rm(realPath).catch(() => {});
+      };
+      if (process.env.VITEST || process.env.NODE_ENV === "test") {
+        queueMicrotask(cleanup);
+        return;
+      }
+      setTimeout(cleanup, 50);
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof SafeOpenError) {
+      if (err.code === "outside-workspace") {
+        res.statusCode = 400;
+        res.end("file is outside workspace root");
+        return true;
+      }
+      if (err.code === "invalid-path") {
+        res.statusCode = 400;
+        res.end("invalid path");
+        return true;
+      }
+      if (err.code === "not-found") {
+        res.statusCode = 404;
+        res.end("not found");
+        return true;
+      }
+      if (err.code === "too-large") {
+        res.statusCode = 413;
+        res.end("too large");
+        return true;
+      }
+    }
+    res.statusCode = 404;
+    res.end("not found");
+    return true;
+  }
 }
 
 export async function startMediaServer(

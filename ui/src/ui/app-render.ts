@@ -81,6 +81,7 @@ import "./components/dashboard-header.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "./external-link.ts";
 import { icons } from "./icons.ts";
 import { normalizeBasePath, TAB_GROUPS, subtitleForTab, titleForTab } from "./navigation.ts";
+import { setRemoteTtsResolver } from "./chat/speech.ts";
 import { agentLogoUrl } from "./views/agents-utils.ts";
 import {
   resolveAgentConfig,
@@ -290,6 +291,18 @@ export function renderApp(state: AppViewState) {
       ? () => updatableState.requestUpdate?.()
       : undefined;
   _pendingUpdate = requestHostUpdate;
+  setRemoteTtsResolver(async (text) => {
+    if (!state.client || !state.connected) {
+      return null;
+    }
+    const result = await state.client.request<{
+      audioUrl?: string | null;
+    }>("tts.convert", {
+      text,
+      channel: "web",
+    });
+    return { audioUrl: result.audioUrl ?? null };
+  });
 
   // Gate: require successful gateway connection before showing the dashboard.
   // The gateway URL confirmation overlay is always rendered so URL-param flows still work.
@@ -1387,6 +1400,18 @@ export function renderApp(state: AppViewState) {
                 onChatScroll: (event) => state.handleChatScroll(event),
                 getDraft: () => state.chatMessage,
                 onDraftChange: (next) => (state.chatMessage = next),
+                onTalkTts: async (text) => {
+                  if (!state.client || !state.connected) {
+                    return null;
+                  }
+                  const result = await state.client.request<{
+                    audioUrl?: string | null;
+                  }>("tts.convert", {
+                    text,
+                    channel: "web",
+                  });
+                  return { audioUrl: result.audioUrl ?? null };
+                },
                 onRequestUpdate: requestHostUpdate,
                 attachments: state.chatAttachments,
                 onAttachmentsChange: (next) => (state.chatAttachments = next),

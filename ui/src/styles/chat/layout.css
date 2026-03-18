@@ -411,6 +411,12 @@
   color: var(--muted);
 }
 
+.agent-chat__voice-status {
+  padding: 10px 14px 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
 .agent-chat__toolbar {
   display: flex;
   align-items: center;
