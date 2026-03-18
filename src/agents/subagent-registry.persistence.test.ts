@@ -4,22 +4,25 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "./subagent-registry.mocks.shared.js";
 import { captureEnv } from "../test-utils/env.js";
-import {
-  addSubagentRunForTests,
-  clearSubagentRunSteerRestart,
-  initSubagentRegistry,
-  listSubagentRunsForRequester,
-  registerSubagentRun,
-  resetSubagentRegistryForTests,
-} from "./subagent-registry.js";
 import { loadSubagentRegistryFromDisk } from "./subagent-registry.store.js";
 
 const { announceSpy } = vi.hoisted(() => ({
   announceSpy: vi.fn(async () => true),
 }));
-vi.mock("./subagent-announce.js", () => ({
+vi.mock("./subagent-announce.js", async () => ({
+  ...(await vi.importActual<typeof import("./subagent-announce.js")>("./subagent-announce.js")),
   runSubagentAnnounceFlow: announceSpy,
 }));
+
+vi.resetModules();
+const subagentRegistry = await import("./subagent-registry.js");
+const {
+  addSubagentRunForTests,
+  clearSubagentRunSteerRestart,
+  initSubagentRegistry,
+  listSubagentRunsForRequester,
+  resetSubagentRegistryForTests,
+} = subagentRegistry;
 
 describe("subagent registry persistence", () => {
   const envSnapshot = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -174,22 +177,31 @@ describe("subagent registry persistence", () => {
   it("persists runs to disk and resumes after restart", async () => {
     tempStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-subagent-"));
     process.env.OPENCLAW_STATE_DIR = tempStateDir;
-
-    registerSubagentRun({
+    const registryPath = path.join(tempStateDir, "subagents", "runs.json");
+    const persisted = createPersistedEndedRun({
       runId: "run-1",
       childSessionKey: "agent:main:subagent:test",
-      requesterSessionKey: "agent:main:main",
-      requesterOrigin: { channel: " whatsapp ", accountId: " acct-main " },
-      requesterDisplayKey: "main",
       task: "do the thing",
       cleanup: "keep",
     });
+    const withOrigin = {
+      ...persisted,
+      runs: {
+        ...persisted.runs,
+        "run-1": {
+          ...persisted.runs["run-1"],
+          requesterOrigin: { channel: "whatsapp", accountId: "acct-main" },
+          cleanupHandled: false,
+        },
+      },
+    };
+    await fs.mkdir(path.dirname(registryPath), { recursive: true });
+    await fs.writeFile(registryPath, `${JSON.stringify(withOrigin)}\n`, "utf8");
     await writeChildSessionEntry({
       sessionKey: "agent:main:subagent:test",
       sessionId: "sess-test",
     });
 
-    const registryPath = path.join(tempStateDir, "subagents", "runs.json");
     const raw = await fs.readFile(registryPath, "utf8");
     const parsed = JSON.parse(raw) as { runs?: Record<string, unknown> };
     expect(parsed.runs && Object.keys(parsed.runs)).toContain("run-1");

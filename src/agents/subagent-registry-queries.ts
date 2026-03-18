@@ -5,6 +5,10 @@ function resolveControllerSessionKey(entry: SubagentRunRecord): string {
   return entry.controllerSessionKey?.trim() || entry.requesterSessionKey;
 }
 
+function isDeepThinkRun(entry: SubagentRunRecord): boolean {
+  return entry.suppressAnnounceReason === "deep-think" || entry.deepThinkState !== undefined;
+}
+
 export function findRunIdsByChildSessionKeyFromRuns(
   runs: Map<string, SubagentRunRecord>,
   childSessionKey: string,
@@ -27,6 +31,7 @@ export function listRunsForRequesterFromRuns(
   requesterSessionKey: string,
   options?: {
     requesterRunId?: string;
+    includeDeepThink?: boolean;
   },
 ): SubagentRunRecord[] {
   const key = requesterSessionKey.trim();
@@ -40,9 +45,13 @@ export function listRunsForRequesterFromRuns(
     requesterRun && requesterRun.childSessionKey === key ? requesterRun : undefined;
   const lowerBound = requesterRunMatchesScope?.startedAt ?? requesterRunMatchesScope?.createdAt;
   const upperBound = requesterRunMatchesScope?.endedAt;
+  const includeDeepThink = options?.includeDeepThink === true;
 
   return [...runs.values()].filter((entry) => {
     if (entry.requesterSessionKey !== key) {
+      return false;
+    }
+    if (!includeDeepThink && isDeepThinkRun(entry)) {
       return false;
     }
     if (typeof lowerBound === "number" && entry.createdAt < lowerBound) {

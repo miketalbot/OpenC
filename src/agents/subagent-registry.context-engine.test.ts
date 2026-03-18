@@ -17,11 +17,17 @@ vi.mock("../config/config.js", async () => {
   };
 });
 
-vi.mock("../context-engine/init.js", () => ({
+vi.mock("../context-engine/init.js", async () => ({
+  ...(await vi.importActual<typeof import("../context-engine/init.js")>(
+    "../context-engine/init.js",
+  )),
   ensureContextEnginesInitialized: mocks.ensureContextEnginesInitialized,
 }));
 
-vi.mock("../context-engine/registry.js", () => ({
+vi.mock("../context-engine/registry.js", async () => ({
+  ...(await vi.importActual<typeof import("../context-engine/registry.js")>(
+    "../context-engine/registry.js",
+  )),
   resolveContextEngine: mocks.resolveContextEngine,
 }));
 
@@ -29,7 +35,8 @@ vi.mock("../infra/agent-events.js", () => ({
   onAgentEvent: mocks.onAgentEvent,
 }));
 
-vi.mock("./runtime-plugins.js", () => ({
+vi.mock("./runtime-plugins.js", async () => ({
+  ...(await vi.importActual<typeof import("./runtime-plugins.js")>("./runtime-plugins.js")),
   ensureRuntimePluginsLoaded: mocks.ensureRuntimePluginsLoaded,
 }));
 
@@ -47,11 +54,9 @@ vi.mock("./timeout.js", () => ({
   resolveAgentTimeoutMs: vi.fn(() => 1_000),
 }));
 
-import {
-  registerSubagentRun,
-  releaseSubagentRun,
-  resetSubagentRegistryForTests,
-} from "./subagent-registry.js";
+vi.resetModules();
+const subagentRegistry = await import("./subagent-registry.js");
+const { registerSubagentRun, releaseSubagentRun, resetSubagentRegistryForTests } = subagentRegistry;
 
 describe("subagent-registry context-engine bootstrap", () => {
   beforeEach(() => {

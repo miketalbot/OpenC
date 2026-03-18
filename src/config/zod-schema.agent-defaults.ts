@@ -190,6 +190,14 @@ export const AgentDefaultsSchema = z
         thinking: z.string().optional(),
         runTimeoutSeconds: z.number().int().min(0).optional(),
         announceTimeoutMs: z.number().int().positive().optional(),
+        deepThink: z
+          .object({
+            enabled: z.boolean().optional(),
+            prompt: z.string().optional(),
+            maxConcurrent: z.number().int().positive().optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),

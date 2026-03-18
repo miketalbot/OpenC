@@ -3,6 +3,17 @@ import type { SubagentRunOutcome } from "./subagent-announce.js";
 import type { SubagentLifecycleEndedReason } from "./subagent-lifecycle-events.js";
 import type { SpawnSubagentMode } from "./subagent-spawn.js";
 
+export const DEEP_THINK_JOB_STATES = [
+  "idle",
+  "running",
+  "superseded",
+  "canceled",
+  "completed",
+  "failed",
+] as const;
+
+export type DeepThinkJobState = (typeof DEEP_THINK_JOB_STATES)[number];
+
 export type SubagentRunRecord = {
   runId: string;
   childSessionKey: string;
@@ -24,7 +35,7 @@ export type SubagentRunRecord = {
   archiveAtMs?: number;
   cleanupCompletedAt?: number;
   cleanupHandled?: boolean;
-  suppressAnnounceReason?: "steer-restart" | "killed";
+  suppressAnnounceReason?: "steer-restart" | "killed" | "deep-think";
   expectsCompletionMessage?: boolean;
   /** Number of announce delivery attempts that returned false (deferred). */
   announceRetryCount?: number;
@@ -55,4 +66,13 @@ export type SubagentRunRecord = {
   attachmentsDir?: string;
   attachmentsRootDir?: string;
   retainAttachmentsOnKeep?: boolean;
+  /**
+   * Deep-think orchestration metadata.
+   * Present only for background reasoning jobs spawned by the Phase 3 control plane.
+   */
+  deepThinkState?: DeepThinkJobState;
+  deepThinkRequesterSessionKey?: string;
+  deepThinkConfigRevision?: string;
+  deepThinkPrompt?: string;
+  deepThinkPolicyVersion?: number;
 };

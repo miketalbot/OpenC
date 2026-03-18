@@ -227,6 +227,21 @@ export function stopSubagentsForRequester(params: {
     return { stopped: 0 };
   }
 
+  void import("../../agents/deep-think.runtime.js")
+    .then(({ interruptDeepThinkJobsForRequester }) => {
+      try {
+        interruptDeepThinkJobsForRequester({
+          requesterSessionKey: requesterKey,
+          reason: "canceled",
+        });
+      } catch {
+        // Best-effort only; normal abort cleanup must continue.
+      }
+    })
+    .catch(() => {
+      // Deep-think cleanup is optional.
+    });
+
   const storeCache = new Map<string, Record<string, SessionEntry>>();
   const seenChildKeys = new Set<string>();
   let stopped = 0;

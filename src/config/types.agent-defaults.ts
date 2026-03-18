@@ -290,6 +290,15 @@ export type AgentDefaultsConfig = {
     runTimeoutSeconds?: number;
     /** Gateway timeout in ms for sub-agent announce delivery calls (default: 90000). */
     announceTimeoutMs?: number;
+    /** Opt-in control plane for background deep-think jobs. */
+    deepThink?: {
+      /** Enable background deep-think for this agent. */
+      enabled?: boolean;
+      /** Optional prompt suffix injected into the deep-think subagent task. */
+      prompt?: string;
+      /** Maximum number of active deep-think jobs per requester session. */
+      maxConcurrent?: number;
+    };
   };
   /** Optional sandbox settings for non-main sessions. */
   sandbox?: AgentSandboxConfig;

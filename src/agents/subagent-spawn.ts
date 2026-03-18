@@ -63,6 +63,12 @@ export type SpawnSubagentParams = {
     mimeType?: string;
   }>;
   attachMountPath?: string;
+  deepThink?: {
+    requesterSessionKey: string;
+    configRevision: string;
+    policyVersion: number;
+    prompt?: string;
+  };
 };
 
 export type SpawnSubagentContext = {
@@ -711,6 +717,14 @@ export async function spawnSubagentDirect(
       attachmentsDir: attachmentAbsDir,
       attachmentsRootDir: attachmentRootDir,
       retainAttachmentsOnKeep: retainOnSessionKeep,
+      deepThink: params.deepThink
+        ? {
+            requesterSessionKey: params.deepThink.requesterSessionKey,
+            configRevision: params.deepThink.configRevision,
+            policyVersion: params.deepThink.policyVersion,
+            prompt: params.deepThink.prompt,
+          }
+        : undefined,
     });
   } catch (err) {
     if (attachmentAbsDir) {

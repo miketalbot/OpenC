@@ -56,7 +56,7 @@ import {
   persistSubagentRunsToDisk,
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-state.js";
-import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import type { DeepThinkJobState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 
 export type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -339,6 +339,33 @@ function suppressAnnounceForSteerRestart(entry?: SubagentRunRecord) {
   return entry?.suppressAnnounceReason === "steer-restart";
 }
 
+function isDeepThinkRun(entry?: SubagentRunRecord) {
+  return entry?.suppressAnnounceReason === "deep-think" || entry?.deepThinkState !== undefined;
+}
+
+function isDeepThinkTerminalState(state?: DeepThinkJobState): boolean {
+  return (
+    state === "superseded" || state === "canceled" || state === "completed" || state === "failed"
+  );
+}
+
+function resolveDeepThinkTerminalState(params: {
+  entry: SubagentRunRecord;
+  reason: SubagentLifecycleEndedReason;
+  outcome: SubagentRunOutcome;
+}): DeepThinkJobState {
+  if (params.entry.deepThinkState === "superseded" || params.entry.deepThinkState === "canceled") {
+    return params.entry.deepThinkState;
+  }
+  if (params.reason === SUBAGENT_ENDED_REASON_KILLED) {
+    return "canceled";
+  }
+  if (params.outcome.status === "error" || params.outcome.status === "timeout") {
+    return "failed";
+  }
+  return "completed";
+}
+
 function shouldKeepThreadBindingAfterRun(params: {
   entry: SubagentRunRecord;
   reason: SubagentLifecycleEndedReason;
@@ -463,6 +490,14 @@ async function completeSubagentRun(params: {
   if (!entry) {
     return;
   }
+  if (
+    isDeepThinkRun(entry) &&
+    isDeepThinkTerminalState(entry.deepThinkState) &&
+    entry.cleanupHandled === true &&
+    typeof entry.cleanupCompletedAt === "number"
+  ) {
+    return;
+  }
 
   let mutated = false;
   // If a late lifecycle completion arrives after an earlier kill marker, allow
@@ -498,6 +533,48 @@ async function completeSubagentRun(params: {
 
   if (mutated) {
     persistSubagentRuns();
+  }
+
+  if (isDeepThinkRun(entry)) {
+    const deepThinkState = resolveDeepThinkTerminalState({
+      entry,
+      reason: params.reason,
+      outcome: params.outcome,
+    });
+    let deepThinkMutated = false;
+    if (entry.deepThinkState !== deepThinkState) {
+      entry.deepThinkState = deepThinkState;
+      deepThinkMutated = true;
+    }
+    if (entry.suppressAnnounceReason !== "deep-think") {
+      entry.suppressAnnounceReason = "deep-think";
+      deepThinkMutated = true;
+    }
+    if (entry.cleanupHandled !== true) {
+      entry.cleanupHandled = true;
+      deepThinkMutated = true;
+    }
+    if (typeof entry.cleanupCompletedAt !== "number") {
+      entry.cleanupCompletedAt = endedAt;
+      deepThinkMutated = true;
+    }
+    if (deepThinkMutated) {
+      persistSubagentRuns();
+    }
+    if (params.triggerCleanup) {
+      void callGateway({
+        method: "sessions.delete",
+        params: {
+          key: entry.childSessionKey,
+          deleteTranscript: true,
+          emitLifecycleHooks: false,
+        },
+        timeoutMs: 10_000,
+      }).catch(() => {
+        // Best-effort cleanup only.
+      });
+    }
+    return;
   }
 
   const suppressedForSteerRestart = suppressAnnounceForSteerRestart(entry);
@@ -1188,6 +1265,12 @@ export function registerSubagentRun(params: {
   attachmentsDir?: string;
   attachmentsRootDir?: string;
   retainAttachmentsOnKeep?: boolean;
+  deepThink?: {
+    requesterSessionKey: string;
+    configRevision: string;
+    policyVersion: number;
+    prompt?: string;
+  };
 }) {
   const now = Date.now();
   const cfg = loadConfig();
@@ -1221,6 +1304,12 @@ export function registerSubagentRun(params: {
     attachmentsDir: params.attachmentsDir,
     attachmentsRootDir: params.attachmentsRootDir,
     retainAttachmentsOnKeep: params.retainAttachmentsOnKeep,
+    deepThinkState: params.deepThink ? "running" : undefined,
+    deepThinkRequesterSessionKey: params.deepThink?.requesterSessionKey,
+    deepThinkConfigRevision: params.deepThink?.configRevision,
+    deepThinkPrompt: params.deepThink?.prompt,
+    deepThinkPolicyVersion: params.deepThink?.policyVersion,
+    suppressAnnounceReason: params.deepThink ? "deep-think" : undefined,
   });
   ensureListener();
   persistSubagentRuns();
@@ -1317,6 +1406,22 @@ export function resetSubagentRegistryForTests(opts?: { persist?: boolean }) {
 
 export function addSubagentRunForTests(entry: SubagentRunRecord) {
   subagentRuns.set(entry.runId, entry);
+}
+
+export function updateSubagentRun(
+  runId: string,
+  updater: (entry: SubagentRunRecord) => boolean | void,
+): boolean {
+  const entry = subagentRuns.get(runId);
+  if (!entry) {
+    return false;
+  }
+  const result = updater(entry);
+  if (result === false) {
+    return false;
+  }
+  persistSubagentRuns();
+  return true;
 }
 
 export function releaseSubagentRun(runId: string) {
@@ -1443,7 +1548,7 @@ export function markSubagentRunTerminated(params: {
 
 export function listSubagentRunsForRequester(
   requesterSessionKey: string,
-  options?: { requesterRunId?: string },
+  options?: { requesterRunId?: string; includeDeepThink?: boolean },
 ): SubagentRunRecord[] {
   return listRunsForRequesterFromRuns(subagentRuns, requesterSessionKey, options);
 }

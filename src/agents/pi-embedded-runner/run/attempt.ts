@@ -31,6 +31,7 @@ import { isCronSessionKey, isSubagentSessionKey } from "../../../routing/session
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { buildTtsSystemPromptHint } from "../../../tts/tts.js";
 import { resolveUserPath } from "../../../utils.js";
+import { normalizeDeliveryContext } from "../../../utils/delivery-context.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import { resolveOpenClawAgentDir } from "../../agent-paths.js";
@@ -50,6 +51,7 @@ import {
   resolveChannelMessageToolHints,
 } from "../../channel-tools.js";
 import { ensureCustomApiRegistered } from "../../custom-api-registry.js";
+import { interruptDeepThinkJobsForRequester, maybeScheduleDeepThinkJob } from "../../deep-think.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { resolveOpenClawDocsPath } from "../../docs-path.js";
 import { isTimeoutError } from "../../failover-error.js";
@@ -1479,6 +1481,20 @@ export async function runEmbeddedAttempt(
       config: params.config,
       sessionAgentId,
     });
+    if (
+      params.sessionKey &&
+      !isSubagentSessionKey(params.sessionKey) &&
+      !isCronSessionKey(params.sessionKey)
+    ) {
+      try {
+        interruptDeepThinkJobsForRequester({
+          requesterSessionKey: params.sessionKey,
+          reason: "superseded",
+        });
+      } catch {
+        // Best-effort control-plane cleanup only.
+      }
+    }
     // Track sessions_yield tool invocation (callback pattern, like clientToolCallDetected)
     let yieldDetected = false;
     let yieldMessage: string | null = null;
@@ -2791,6 +2807,42 @@ export async function runEmbeddedAttempt(
             .catch((err) => {
               log.warn(`agent_end hook failed: ${err}`);
             });
+        }
+
+        if (
+          params.sessionKey &&
+          !isSubagentSessionKey(params.sessionKey) &&
+          !isCronSessionKey(params.sessionKey) &&
+          !aborted &&
+          !timedOut &&
+          !timedOutDuringCompaction &&
+          !yieldAborted &&
+          !promptError
+        ) {
+          void maybeScheduleDeepThinkJob({
+            cfg: params.config,
+            sessionKey: params.sessionKey,
+            sessionAgentId,
+            sessionId: params.sessionId,
+            sessionFile: params.sessionFile,
+            workspaceDir: resolvedWorkspace,
+            agentDir,
+            agentChannel: params.messageChannel,
+            agentAccountId: params.agentAccountId,
+            agentTo: params.messageTo,
+            agentThreadId: params.messageThreadId,
+            agentGroupId: params.groupId,
+            agentGroupChannel: params.groupChannel,
+            agentGroupSpace: params.groupSpace,
+            requesterOrigin: normalizeDeliveryContext({
+              channel: params.messageChannel,
+              accountId: params.agentAccountId,
+              to: params.messageTo,
+              threadId: params.messageThreadId,
+            }),
+            runId: params.runId,
+            messagesSnapshot,
+          });
         }
       } finally {
         clearTimeout(abortTimer);

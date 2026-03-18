@@ -79,6 +79,15 @@ export type AgentConfig = {
     allowAgents?: string[];
     /** Per-agent default model for spawned sub-agents (string or {primary,fallbacks}). */
     model?: AgentModelConfig;
+    /** Optional per-agent deep-think orchestration controls. */
+    deepThink?: {
+      /** Enable background deep-think for this agent. */
+      enabled?: boolean;
+      /** Optional prompt suffix injected into the deep-think subagent task. */
+      prompt?: string;
+      /** Maximum number of active deep-think jobs per requester session. */
+      maxConcurrent?: number;
+    };
   };
   /** Optional per-agent sandbox overrides. */
   sandbox?: AgentSandboxConfig;

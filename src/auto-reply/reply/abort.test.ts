@@ -4,18 +4,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SubagentRunRecord } from "../../agents/subagent-registry.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import {
-  getAbortMemory,
-  getAbortMemorySizeForTest,
-  isAbortRequestText,
-  isAbortTrigger,
-  resetAbortMemoryForTest,
-  resolveAbortCutoffFromContext,
-  resolveSessionEntryForKey,
-  setAbortMemory,
-  shouldSkipMessageByAbortCutoff,
-  tryFastAbortFromMessage,
-} from "./abort.js";
 import { enqueueFollowupRun, getFollowupQueueDepth, type FollowupRun } from "./queue.js";
 import { initSessionState } from "./session.js";
 import { buildTestCtx } from "./test-ctx.js";
@@ -38,8 +26,12 @@ const subagentRegistryMocks = vi.hoisted(() => ({
   markSubagentRunTerminated: vi.fn(() => 1),
 }));
 
-vi.mock("../../agents/subagent-registry.js", () => ({
+vi.mock("../../agents/subagent-registry.js", async () => ({
+  ...(await vi.importActual<typeof import("../../agents/subagent-registry.js")>(
+    "../../agents/subagent-registry.js",
+  )),
   listSubagentRunsForRequester: subagentRegistryMocks.listSubagentRunsForRequester,
+  listSubagentRunsForController: subagentRegistryMocks.listSubagentRunsForRequester,
   markSubagentRunTerminated: subagentRegistryMocks.markSubagentRunTerminated,
 }));
 
@@ -62,6 +54,21 @@ vi.mock("../../acp/control-plane/manager.js", () => ({
     cancelSession: acpManagerMocks.cancelSession,
   }),
 }));
+
+vi.resetModules();
+const abortModule = await import("./abort.js");
+const {
+  getAbortMemory,
+  getAbortMemorySizeForTest,
+  isAbortRequestText,
+  isAbortTrigger,
+  resetAbortMemoryForTest,
+  resolveAbortCutoffFromContext,
+  resolveSessionEntryForKey,
+  setAbortMemory,
+  shouldSkipMessageByAbortCutoff,
+  tryFastAbortFromMessage,
+} = abortModule;
 
 describe("abort detection", () => {
   async function writeSessionStore(
@@ -529,6 +536,7 @@ describe("abort detection", () => {
       },
     });
 
+    subagentRegistryMocks.listSubagentRunsForRequester.mockReset();
     subagentRegistryMocks.listSubagentRunsForRequester.mockReturnValueOnce([
       {
         runId: "run-1",
@@ -567,33 +575,39 @@ describe("abort detection", () => {
       },
     });
 
+    subagentRegistryMocks.listSubagentRunsForRequester.mockReset();
     // First call: main session lists depth-1 children
     // Second call (cascade): depth-1 session lists depth-2 children
     // Third call (cascade from depth-2): no further children
-    subagentRegistryMocks.listSubagentRunsForRequester
-      .mockReturnValueOnce([
-        {
-          runId: "run-1",
-          childSessionKey: depth1Key,
-          requesterSessionKey: sessionKey,
-          requesterDisplayKey: "telegram:parent",
-          task: "orchestrator",
-          cleanup: "keep",
-          createdAt: Date.now(),
-        },
-      ])
-      .mockReturnValueOnce([
-        {
-          runId: "run-2",
-          childSessionKey: depth2Key,
-          requesterSessionKey: depth1Key,
-          requesterDisplayKey: depth1Key,
-          task: "leaf worker",
-          cleanup: "keep",
-          createdAt: Date.now(),
-        },
-      ])
-      .mockReturnValueOnce([]);
+    subagentRegistryMocks.listSubagentRunsForRequester.mockImplementation((requesterKey) => {
+      if (requesterKey === sessionKey) {
+        return [
+          {
+            runId: "run-1",
+            childSessionKey: depth1Key,
+            requesterSessionKey: sessionKey,
+            requesterDisplayKey: "telegram:parent",
+            task: "orchestrator",
+            cleanup: "keep",
+            createdAt: Date.now(),
+          },
+        ];
+      }
+      if (requesterKey === depth1Key) {
+        return [
+          {
+            runId: "run-2",
+            childSessionKey: depth2Key,
+            requesterSessionKey: depth1Key,
+            requesterDisplayKey: depth1Key,
+            task: "leaf worker",
+            cleanup: "keep",
+            createdAt: Date.now(),
+          },
+        ];
+      }
+      return [];
+    });
 
     const result = await runStopCommand({
       cfg,
@@ -624,35 +638,41 @@ describe("abort detection", () => {
       },
     });
 
+    subagentRegistryMocks.listSubagentRunsForRequester.mockReset();
     // main -> ended depth-1 parent
     // depth-1 parent -> active depth-2 child
     // depth-2 child -> none
-    subagentRegistryMocks.listSubagentRunsForRequester
-      .mockReturnValueOnce([
-        {
-          runId: "run-1",
-          childSessionKey: depth1Key,
-          requesterSessionKey: sessionKey,
-          requesterDisplayKey: "telegram:parent",
-          task: "orchestrator",
-          cleanup: "keep",
-          createdAt: now - 1_000,
-          endedAt: now - 500,
-          outcome: { status: "ok" },
-        },
-      ])
-      .mockReturnValueOnce([
-        {
-          runId: "run-2",
-          childSessionKey: depth2Key,
-          requesterSessionKey: depth1Key,
-          requesterDisplayKey: depth1Key,
-          task: "leaf worker",
-          cleanup: "keep",
-          createdAt: now - 500,
-        },
-      ])
-      .mockReturnValueOnce([]);
+    subagentRegistryMocks.listSubagentRunsForRequester.mockImplementation((requesterKey) => {
+      if (requesterKey === sessionKey) {
+        return [
+          {
+            runId: "run-1",
+            childSessionKey: depth1Key,
+            requesterSessionKey: sessionKey,
+            requesterDisplayKey: "telegram:parent",
+            task: "orchestrator",
+            cleanup: "keep",
+            createdAt: now - 1_000,
+            endedAt: now - 500,
+            outcome: { status: "ok" },
+          },
+        ];
+      }
+      if (requesterKey === depth1Key) {
+        return [
+          {
+            runId: "run-2",
+            childSessionKey: depth2Key,
+            requesterSessionKey: depth1Key,
+            requesterDisplayKey: depth1Key,
+            task: "leaf worker",
+            cleanup: "keep",
+            createdAt: now - 500,
+          },
+        ];
+      }
+      return [];
+    });
 
     const result = await runStopCommand({
       cfg,

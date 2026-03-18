@@ -793,6 +793,14 @@ export const AgentEntrySchema = z
           ])
           .optional(),
         thinking: z.string().optional(),
+        deepThink: z
+          .object({
+            enabled: z.boolean().optional(),
+            prompt: z.string().optional(),
+            maxConcurrent: z.number().int().positive().optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
