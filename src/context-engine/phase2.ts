@@ -27,6 +27,22 @@ function readWorkspaceDir(value: unknown): string | undefined {
   return trimmed || undefined;
 }
 
+function resolveWorkspaceDirFromSessionFile(sessionFile: string): string {
+  const resolvedSessionFile = path.resolve(resolveUserPath(sessionFile));
+  let currentDir = path.dirname(resolvedSessionFile);
+
+  while (true) {
+    if (path.basename(currentDir) === ".openclaw") {
+      return path.dirname(currentDir);
+    }
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      return path.dirname(resolvedSessionFile);
+    }
+    currentDir = parentDir;
+  }
+}
+
 function resolveWorkspaceDir(params: {
   sessionFile?: string;
   runtimeContext?: ContextEngineRuntimeContext;
@@ -36,7 +52,7 @@ function resolveWorkspaceDir(params: {
     return runtimeWorkspace;
   }
   if (params.sessionFile && params.sessionFile.trim()) {
-    return path.dirname(resolveUserPath(params.sessionFile));
+    return resolveWorkspaceDirFromSessionFile(params.sessionFile);
   }
   throw new Error("workspaceDir required for semantic context retrieval");
 }

@@ -2129,7 +2129,9 @@ export async function runEmbeddedAttempt(
           try {
             const assembleRuntimeContext = buildAfterTurnRuntimeContext({
               attempt: params,
-              workspaceDir: effectiveWorkspace,
+              // Pass the canonical workspace root so durable context data does not land in a
+              // copied sandbox workspace.
+              workspaceDir: resolvedWorkspace,
               agentDir,
             });
             const assembled = await params.contextEngine.assemble({
@@ -2703,7 +2705,9 @@ export async function runEmbeddedAttempt(
         if (params.contextEngine) {
           const afterTurnRuntimeContext = buildAfterTurnRuntimeContext({
             attempt: params,
-            workspaceDir: effectiveWorkspace,
+            // Pass the canonical workspace root so durable context data does not land in a
+            // copied sandbox workspace.
+            workspaceDir: resolvedWorkspace,
             agentDir,
           });
 

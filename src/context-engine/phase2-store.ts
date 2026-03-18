@@ -39,6 +39,10 @@ type ContextEntryRow = {
   pre_prompt_message_count: number;
 };
 
+type ContextEntryIndexes = {
+  indexByOrdinal: Map<number, number>;
+};
+
 function normalizeText(input: string): string {
   return input.replace(/\s+/g, " ").trim();
 }
@@ -271,10 +275,26 @@ function parseMessage(raw: string): AgentMessage {
   }
 }
 
-function entryFromRow(row: ContextEntryRow, allEntries: ContextEntryRow[]): SemanticContextEntry {
-  const currentIndex = allEntries.findIndex((entry) => entry.ordinal === row.ordinal);
-  const beforeEntry = allEntries[currentIndex - 1];
-  const afterEntry = allEntries[currentIndex + 1];
+function buildContextEntryIndexes(allEntries: ContextEntryRow[]): ContextEntryIndexes {
+  const indexByOrdinal = new Map<number, number>();
+  for (let i = 0; i < allEntries.length; i += 1) {
+    const row = allEntries[i];
+    if (!row) {
+      continue;
+    }
+    indexByOrdinal.set(row.ordinal, i);
+  }
+  return { indexByOrdinal };
+}
+
+function entryFromRow(
+  row: ContextEntryRow,
+  allEntries: ContextEntryRow[],
+  indexes: ContextEntryIndexes,
+): SemanticContextEntry {
+  const currentIndex = indexes.indexByOrdinal.get(row.ordinal);
+  const beforeEntry = typeof currentIndex === "number" ? allEntries[currentIndex - 1] : undefined;
+  const afterEntry = typeof currentIndex === "number" ? allEntries[currentIndex + 1] : undefined;
   const keywords = parseJsonArray(row.keywords_json)
     .filter((value): value is string => typeof value === "string")
     .map((keyword) => keyword.trim())
@@ -385,16 +405,18 @@ class Phase2SemanticContextStore {
       return;
     }
 
-    const turnOrdinalRow = this.db
-      .prepare(
-        "SELECT COALESCE(MAX(turn_ordinal), 0) + 1 AS next_turn_ordinal FROM context_entries WHERE scope_key = ?",
-      )
-      .get(scopeKey) as { next_turn_ordinal?: number } | undefined;
-    const turnOrdinal = turnOrdinalRow?.next_turn_ordinal ?? 1;
-    const turnRecordedAt = params.recordedAt;
-
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // Allocate the next turn ordinal while holding the write lock so concurrent writers
+      // cannot observe the same MAX(turn_ordinal) value and race each other.
+      const turnOrdinalRow = this.db
+        .prepare(
+          "SELECT COALESCE(MAX(turn_ordinal), 0) + 1 AS next_turn_ordinal FROM context_entries WHERE scope_key = ?",
+        )
+        .get(scopeKey) as { next_turn_ordinal?: number } | undefined;
+      const turnOrdinal = turnOrdinalRow?.next_turn_ordinal ?? 1;
+      const turnRecordedAt = params.recordedAt;
+
       for (let offset = 0; offset < newMessages.length; offset += 1) {
         const message = newMessages[offset];
         if (!message) {
@@ -468,6 +490,7 @@ class Phase2SemanticContextStore {
     if (rows.length === 0) {
       return { query, scopeKey, hits: [], context: [] };
     }
+    const indexes = buildContextEntryIndexes(rows);
 
     const queryVector = buildEmbedding(query);
     const scored = rows
@@ -482,8 +505,8 @@ class Phase2SemanticContextStore {
     const hits: SemanticContextHit[] = [];
 
     for (const hit of topHits) {
-      const index = rows.findIndex((row) => row.ordinal === hit.row.ordinal);
-      if (index < 0) {
+      const index = indexes.indexByOrdinal.get(hit.row.ordinal);
+      if (typeof index !== "number") {
         continue;
       }
       const spanStart = Math.max(0, index - before);
@@ -493,11 +516,11 @@ class Phase2SemanticContextStore {
         if (!spanRow) {
           continue;
         }
-        const entry = entryFromRow(spanRow, rows);
+        const entry = entryFromRow(spanRow, rows, indexes);
         contextByOrdinal.set(entry.timeline.ordinal, entry);
       }
       hits.push({
-        entry: entryFromRow(hit.row, rows),
+        entry: entryFromRow(hit.row, rows, indexes),
         score: hit.score,
       });
     }
@@ -526,11 +549,12 @@ class Phase2SemanticContextStore {
       sessionKey: params.sessionKey,
     });
     const rows = this.loadScopeRows(params.workspaceDir, scopeKey);
+    const indexes = buildContextEntryIndexes(rows);
     const limit = params.limit && params.limit > 0 ? Math.floor(params.limit) : undefined;
     const slice = limit ? rows.slice(Math.max(0, rows.length - limit)) : rows;
     return {
       scopeKey,
-      context: slice.map((row) => entryFromRow(row, rows)),
+      context: slice.map((row) => entryFromRow(row, rows, indexes)),
     };
   }
 
