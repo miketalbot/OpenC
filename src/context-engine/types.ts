@@ -43,6 +43,58 @@ export type BootstrapResult = {
   reason?: string;
 };
 
+export type SemanticContextTimeline = {
+  /** Monotonic ordinal within the thread/session scope. */
+  ordinal: number;
+  /** Turn ordinal within the session/thread scope. */
+  turnOrdinal: number;
+  /** Index within the turn snapshot that produced this entry. */
+  messageIndex: number;
+  /** Wall-clock timestamp when the turn was recorded. */
+  recordedAt: number;
+  /** Position of the entry relative to the start of the turn. */
+  positionInTurn: number;
+};
+
+export type SemanticContextProvenance = {
+  sessionId: string;
+  sessionKey?: string;
+  sessionFile: string;
+  workspaceDir: string;
+};
+
+export type SemanticContextEntry = {
+  id: string;
+  role: string;
+  message: AgentMessage;
+  contentText: string;
+  summary: string;
+  keywords: string[];
+  embedding: number[];
+  tokenEstimate: number;
+  timeline: SemanticContextTimeline;
+  provenance: SemanticContextProvenance;
+  beforeEntryId?: string;
+  afterEntryId?: string;
+};
+
+export type SemanticContextHit = {
+  entry: SemanticContextEntry;
+  score: number;
+};
+
+export type SemanticContextSearchResult = {
+  query: string;
+  scopeKey: string;
+  hits: SemanticContextHit[];
+  context: SemanticContextEntry[];
+};
+
+export type SemanticThreadContextResult = {
+  scopeKey: string;
+  context: SemanticContextEntry[];
+};
+
 export type ContextEngineInfo = {
   id: string;
   name: string;
@@ -58,6 +110,71 @@ export type SubagentSpawnPreparation = {
 
 export type SubagentEndReason = "deleted" | "completed" | "swept" | "released";
 export type ContextEngineRuntimeContext = Record<string, unknown>;
+
+export type Phase1RuntimeSnapshot = {
+  workspaceDir?: string;
+  agentDir?: string;
+  messageChannel?: string;
+  messageProvider?: string;
+  agentAccountId?: string;
+  authProfileId?: string;
+  provider?: string;
+  model?: string;
+  thinkLevel?: string;
+  reasoningLevel?: string;
+  trigger?: string;
+  senderIsOwner?: boolean;
+};
+
+export type Phase1MessageSummary = {
+  totalMessages: number;
+  roleCounts: Record<string, number>;
+  totalTextChars: number;
+  totalImageBlocks: number;
+  maxMessageTextChars: number;
+};
+
+export type Phase1LiveTurnContext = {
+  sessionId: string;
+  sessionKey?: string;
+  sessionFile: string;
+  prePromptMessageCount: number;
+  messages: AgentMessage[];
+  tokenBudget?: number;
+  isHeartbeat?: boolean;
+  runtimeContext?: ContextEngineRuntimeContext;
+};
+
+export type Phase1TurnRecord = {
+  sessionId: string;
+  sessionKey?: string;
+  sessionFile: string;
+  workspaceDir: string;
+  agentDir?: string;
+  contextEngineId: string;
+  contextEngineVersion?: string;
+  trigger?: string;
+  provider?: string;
+  model?: string;
+  messageChannel?: string;
+  messageProvider?: string;
+  agentAccountId?: string;
+  authProfileId?: string;
+  senderIsOwner?: boolean;
+  prePromptMessageCount: number;
+  messageCount: number;
+  isHeartbeat: boolean;
+  tokenBudget?: number;
+  recordedAt: number;
+  runtimeSnapshot: Phase1RuntimeSnapshot;
+  messageSummary: Phase1MessageSummary;
+  messages: AgentMessage[];
+};
+
+export interface Phase1ContextStore {
+  recordTurn(params: Phase1TurnRecord): Promise<void>;
+  dispose?(): Promise<void>;
+}
 
 /**
  * ContextEngine defines the pluggable contract for context management.
@@ -131,7 +248,38 @@ export interface ContextEngine {
     sessionKey?: string;
     messages: AgentMessage[];
     tokenBudget?: number;
+    /** Optional runtime context for engines that need caller state. */
+    runtimeContext?: ContextEngineRuntimeContext;
   }): Promise<AssembleResult>;
+
+  /**
+   * Search the engine's semantic context store for older context entries.
+   * Implementations can use this for on-demand retrieval without changing the
+   * live path assembly flow.
+   */
+  searchContext?(params: {
+    sessionId: string;
+    sessionKey?: string;
+    sessionFile?: string;
+    query: string;
+    maxResults?: number;
+    expandBefore?: number;
+    expandAfter?: number;
+    /** Optional runtime-owned context for engines that need caller state. */
+    runtimeContext?: ContextEngineRuntimeContext;
+  }): Promise<SemanticContextSearchResult>;
+
+  /**
+   * Load the full thread context on demand.
+   */
+  getThreadContext?(params: {
+    sessionId: string;
+    sessionKey?: string;
+    sessionFile?: string;
+    limit?: number;
+    /** Optional runtime-owned context for engines that need caller state. */
+    runtimeContext?: ContextEngineRuntimeContext;
+  }): Promise<SemanticThreadContextResult>;
 
   /**
    * Compact context to reduce token usage.

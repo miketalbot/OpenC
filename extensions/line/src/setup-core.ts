@@ -4,8 +4,8 @@ import {
   listLineAccountIds,
   normalizeAccountId,
   resolveLineAccount,
-  type LineConfig,
-} from "../api.js";
+} from "../../../src/line/accounts.js";
+import type { LineConfig } from "../../../src/line/types.js";
 
 const channel = "line" as const;
 

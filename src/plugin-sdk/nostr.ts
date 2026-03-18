@@ -19,4 +19,5 @@ export {
 } from "./status-helpers.js";
 export { createFixedWindowRateLimiter } from "./webhook-memory-guards.js";
 export { mapAllowFromEntries } from "./channel-config-helpers.js";
-export { nostrSetupAdapter, nostrSetupWizard } from "../../extensions/nostr/api.js";
+export { nostrSetupAdapter } from "../../extensions/nostr/src/setup-surface.js";
+export { nostrSetupWizard } from "../../extensions/nostr/src/setup-surface.js";

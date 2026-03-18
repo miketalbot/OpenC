@@ -666,50 +666,67 @@ describe("runEmbeddedAttempt context engine sessionKey forwarding", () => {
 
   // Build a minimal real attempt harness so lifecycle hooks run against
   // the actual runner flow instead of a hand-written wrapper.
-  async function runAttemptWithContextEngine(contextEngine: {
-    bootstrap?: (params: {
-      sessionId: string;
-      sessionKey?: string;
-      sessionFile: string;
-    }) => Promise<BootstrapResult>;
-    assemble: (params: {
-      sessionId: string;
-      sessionKey?: string;
-      messages: AgentMessage[];
-      tokenBudget?: number;
-    }) => Promise<AssembleResult>;
-    afterTurn?: (params: {
-      sessionId: string;
-      sessionKey?: string;
-      sessionFile: string;
-      messages: AgentMessage[];
-      prePromptMessageCount: number;
-      tokenBudget?: number;
-      runtimeContext?: Record<string, unknown>;
-    }) => Promise<void>;
-    ingestBatch?: (params: {
-      sessionId: string;
-      sessionKey?: string;
-      messages: AgentMessage[];
-    }) => Promise<IngestBatchResult>;
-    ingest?: (params: {
-      sessionId: string;
-      sessionKey?: string;
-      message: AgentMessage;
-    }) => Promise<IngestResult>;
-    compact?: (params: {
-      sessionId: string;
-      sessionKey?: string;
-      sessionFile: string;
-      tokenBudget?: number;
-    }) => Promise<CompactResult>;
-    info?: Partial<ContextEngineInfo>;
-  }) {
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ctx-engine-workspace-"));
-    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ctx-engine-agent-"));
-    const sessionFile = path.join(workspaceDir, "session.jsonl");
-    tempPaths.push(workspaceDir, agentDir);
-    await fs.writeFile(sessionFile, "", "utf8");
+  async function runAttemptWithContextEngine(
+    contextEngine: {
+      bootstrap?: (params: {
+        sessionId: string;
+        sessionKey?: string;
+        sessionFile: string;
+      }) => Promise<BootstrapResult>;
+      assemble: (params: {
+        sessionId: string;
+        sessionKey?: string;
+        messages: AgentMessage[];
+        tokenBudget?: number;
+      }) => Promise<AssembleResult>;
+      afterTurn?: (params: {
+        sessionId: string;
+        sessionKey?: string;
+        sessionFile: string;
+        messages: AgentMessage[];
+        prePromptMessageCount: number;
+        tokenBudget?: number;
+        runtimeContext?: Record<string, unknown>;
+      }) => Promise<void>;
+      ingestBatch?: (params: {
+        sessionId: string;
+        sessionKey?: string;
+        messages: AgentMessage[];
+      }) => Promise<IngestBatchResult>;
+      ingest?: (params: {
+        sessionId: string;
+        sessionKey?: string;
+        message: AgentMessage;
+      }) => Promise<IngestResult>;
+      compact?: (params: {
+        sessionId: string;
+        sessionKey?: string;
+        sessionFile: string;
+        tokenBudget?: number;
+      }) => Promise<CompactResult>;
+      info?: Partial<ContextEngineInfo>;
+    },
+    options?: {
+      workspaceDir?: string;
+      agentDir?: string;
+      sessionFile?: string;
+    },
+  ) {
+    const workspaceDir =
+      options?.workspaceDir ??
+      (await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ctx-engine-workspace-")));
+    const agentDir =
+      options?.agentDir ?? (await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ctx-engine-agent-")));
+    const sessionFile = options?.sessionFile ?? path.join(workspaceDir, "session.jsonl");
+    if (!options?.workspaceDir) {
+      tempPaths.push(workspaceDir);
+    }
+    if (!options?.agentDir) {
+      tempPaths.push(agentDir);
+    }
+    if (!options?.sessionFile) {
+      await fs.writeFile(sessionFile, "", "utf8");
+    }
     const seedMessages: AgentMessage[] = [
       { role: "user", content: "seed", timestamp: 1 } as AgentMessage,
     ];

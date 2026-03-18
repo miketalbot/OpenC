@@ -318,3 +318,13 @@
   - `node --import tsx scripts/release-check.ts`
   - `pnpm release:check`
   - `pnpm test:install:smoke` or `OPENCLAW_INSTALL_SMOKE_SKIP_NONROOT=1 pnpm test:install:smoke` for non-root smoke path.
+
+## Gestalt Orchestration
+
+This project uses Gestalt for multi-AI orchestration. When asked to ideate, review, or plan:
+
+- **Always create a thread first**: Use `gestalt_create_thread(title="...")` before dispatching tasks, or use `gestalt_run_ideation` / `gestalt_run_review` which auto-create threads
+- Dispatch tasks with `threadId` so agents collaborate in a shared conversation
+- Post your own perspective to the thread via `gestalt_post_message`
+- Never dispatch tasks to yourself — produce your own perspective inline
+- Synthesize all agent outputs and present to the user before implementing

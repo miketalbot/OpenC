@@ -2127,11 +2127,17 @@ export async function runEmbeddedAttempt(
 
         if (params.contextEngine) {
           try {
+            const assembleRuntimeContext = buildAfterTurnRuntimeContext({
+              attempt: params,
+              workspaceDir: effectiveWorkspace,
+              agentDir,
+            });
             const assembled = await params.contextEngine.assemble({
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
               messages: activeSession.messages,
               tokenBudget: params.contextTokenBudget,
+              runtimeContext: assembleRuntimeContext,
             });
             if (assembled.messages !== activeSession.messages) {
               activeSession.agent.replaceMessages(assembled.messages);

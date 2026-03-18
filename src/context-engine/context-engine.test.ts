@@ -6,6 +6,8 @@ import { compactEmbeddedPiSessionDirect } from "../agents/pi-embedded-runner/com
 // group when needed.  For most groups we use the shared singleton directly.
 // ---------------------------------------------------------------------------
 import { LegacyContextEngine, registerLegacyContextEngine } from "./legacy.js";
+import { Phase1CognitiveContextEngine } from "./phase1.js";
+import { Phase2CognitiveContextEngine } from "./phase2.js";
 import {
   registerContextEngine,
   registerContextEngineForOwner,
@@ -583,6 +585,36 @@ describe("Initialization guard", () => {
 
     const ids = listContextEngineIds();
     expect(ids).toContain("legacy");
+    expect(ids).toContain("cognitive-phase1");
+    expect(ids).toContain("cognitive-phase2");
+  });
+
+  it("resolveContextEngine() can select the built-in phase 1 engine", async () => {
+    const { ensureContextEnginesInitialized } = await import("./init.js");
+    ensureContextEnginesInitialized();
+
+    const engine = await resolveContextEngine(configWithSlot("cognitive-phase1"));
+    expect(engine.info.id).toBe("cognitive-phase1");
+    expect(engine.info.name).toContain("Phase 1");
+  });
+
+  it("resolveContextEngine() can select the built-in phase 2 engine", async () => {
+    const { ensureContextEnginesInitialized } = await import("./init.js");
+    ensureContextEnginesInitialized();
+
+    const engine = await resolveContextEngine(configWithSlot("cognitive-phase2"));
+    expect(engine.info.id).toBe("cognitive-phase2");
+    expect(engine.info.name).toContain("Phase 2");
+  });
+
+  it("Phase1CognitiveContextEngine satisfies the ContextEngine contract", () => {
+    const engine: ContextEngine = new Phase1CognitiveContextEngine();
+    expect(engine.info.id).toBe("cognitive-phase1");
+  });
+
+  it("Phase2CognitiveContextEngine satisfies the ContextEngine contract", () => {
+    const engine: ContextEngine = new Phase2CognitiveContextEngine();
+    expect(engine.info.id).toBe("cognitive-phase2");
   });
 });
 

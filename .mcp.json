@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "gestalt": {
+      "type": "stdio",
+      "command": "/Users/michaeltalbot/.nvm/versions/node/v22.22.1/bin/node",
+      "args": [
+        "/Users/michaeltalbot/gestalt/dist/mcp/index.js",
+        "--project",
+        "/Users/michaeltalbot/Desktop/OpenC"
+      ],
+      "env": {
+        "GESTALT_PROJECT_DIR": "/Users/michaeltalbot/Desktop/OpenC"
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+[mcp_servers.gestalt]
+command = "/Users/michaeltalbot/.nvm/versions/node/v22.22.1/bin/node"
+args = ["/Users/michaeltalbot/gestalt/dist/mcp/index.js", "--project", "/Users/michaeltalbot/Desktop/OpenC"]
+cwd = "/Users/michaeltalbot/Desktop/OpenC"
+startup_timeout_sec = 20
+
+[mcp_servers.gestalt.env]
+GESTALT_PROJECT_DIR = "/Users/michaeltalbot/Desktop/OpenC"

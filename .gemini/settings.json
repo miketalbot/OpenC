@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gestalt": {
+      "command": "npx",
+      "args": ["gestalt", "mcp", "--project", "/Users/michaeltalbot/Desktop/OpenC"],
+      "env": {
+        "GESTALT_PROJECT_DIR": "/Users/michaeltalbot/Desktop/OpenC"
+      }
+    }
+  }
+}

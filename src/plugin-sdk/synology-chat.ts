@@ -17,7 +17,5 @@ export type { OpenClawPluginApi } from "../plugins/types.js";
 export { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
 export type { FixedWindowRateLimiter } from "./webhook-memory-guards.js";
 export { createFixedWindowRateLimiter } from "./webhook-memory-guards.js";
-export {
-  synologyChatSetupAdapter,
-  synologyChatSetupWizard,
-} from "../../extensions/synology-chat/api.js";
+export { synologyChatSetupAdapter } from "../../extensions/synology-chat/src/setup-surface.js";
+export { synologyChatSetupWizard } from "../../extensions/synology-chat/src/setup-surface.js";
