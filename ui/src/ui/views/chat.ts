@@ -13,6 +13,7 @@ import {
   renderStreamingGroup,
 } from "../chat/grouped-render.ts";
 import { InputHistory } from "../chat/input-history.ts";
+import { extractText } from "../chat/message-extract.ts";
 import { normalizeMessage, normalizeRoleForGrouping } from "../chat/message-normalizer.ts";
 import { PinnedMessages } from "../chat/pinned-messages.ts";
 import { getPinnedMessageSummary } from "../chat/pinned-summary.ts";
@@ -25,7 +26,16 @@ import {
   type SlashCommandCategory,
   type SlashCommandDef,
 } from "../chat/slash-commands.ts";
-import { isSttSupported, startStt, stopStt } from "../chat/speech.ts";
+import {
+  isSttSupported,
+  speakAudioUrl,
+  isTtsSpeaking,
+  isTtsSupported,
+  speakText,
+  startStt,
+  stopStt,
+  stopTts,
+} from "../chat/speech.ts";
 import { icons } from "../icons.ts";
 import { detectTextDirection } from "../text-direction.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../types.ts";
@@ -89,6 +99,7 @@ export type ChatProps = {
   onToggleFocusMode: () => void;
   getDraft?: () => string;
   onDraftChange: (next: string) => void;
+  onTalkTts?: (text: string) => Promise<{ audioUrl?: string | null } | null>;
   onRequestUpdate?: () => void;
   onSend: () => void;
   onAbort?: () => void;
@@ -112,6 +123,8 @@ export type ChatProps = {
 
 const COMPACTION_TOAST_DURATION_MS = 5000;
 const FALLBACK_TOAST_DURATION_MS = 8000;
+const TALK_SILENCE_TIMEOUT_MS = 1500;
+const TALK_RESTART_DELAY_MS = 350;
 
 // Persistent instances keyed by session
 const inputHistories = new Map<string, InputHistory>();
@@ -141,6 +154,15 @@ function getDeletedMessages(sessionKey: string): DeletedMessages {
 interface ChatEphemeralState {
   sttRecording: boolean;
   sttInterimText: string;
+  talkEnabled: boolean;
+  talkPhase: "idle" | "listening" | "thinking" | "speaking";
+  talkPendingTranscript: string;
+  talkAwaitingReply: boolean;
+  talkStatusMessage: string | null;
+  talkLastAssistantMessage: unknown | null;
+  talkSessionKey: string | null;
+  talkSilenceTimer: number | null;
+  talkRestartTimer: number | null;
   slashMenuOpen: boolean;
   slashMenuItems: SlashCommandDef[];
   slashMenuIndex: number;
@@ -156,6 +178,15 @@ function createChatEphemeralState(): ChatEphemeralState {
   return {
     sttRecording: false,
     sttInterimText: "",
+    talkEnabled: false,
+    talkPhase: "idle",
+    talkPendingTranscript: "",
+    talkAwaitingReply: false,
+    talkStatusMessage: null,
+    talkLastAssistantMessage: null,
+    talkSessionKey: null,
+    talkSilenceTimer: null,
+    talkRestartTimer: null,
     slashMenuOpen: false,
     slashMenuItems: [],
     slashMenuIndex: 0,
@@ -170,6 +201,330 @@ function createChatEphemeralState(): ChatEphemeralState {
 
 const vs = createChatEphemeralState();
 
+function clearTalkSilenceTimer() {
+  if (vs.talkSilenceTimer !== null) {
+    window.clearTimeout(vs.talkSilenceTimer);
+    vs.talkSilenceTimer = null;
+  }
+}
+
+function clearTalkRestartTimer() {
+  if (vs.talkRestartTimer !== null) {
+    window.clearTimeout(vs.talkRestartTimer);
+    vs.talkRestartTimer = null;
+  }
+}
+
+function joinTalkText(current: string, next: string): string {
+  const left = current.trim();
+  const right = next.trim();
+  if (!left) {
+    return right;
+  }
+  if (!right) {
+    return left;
+  }
+  return `${left}${left.endsWith(" ") ? "" : " "}${right}`;
+}
+
+function setTalkPhase(
+  phase: ChatEphemeralState["talkPhase"],
+  requestUpdate: () => void,
+  options?: { force?: boolean },
+) {
+  if (!options?.force && vs.talkPhase === phase) {
+    return;
+  }
+  vs.talkPhase = phase;
+  requestUpdate();
+}
+
+function stopTalkMode(requestUpdate: () => void, options?: { stopSpeech?: boolean }) {
+  clearTalkSilenceTimer();
+  clearTalkRestartTimer();
+  vs.talkEnabled = false;
+  vs.talkPhase = "idle";
+  vs.talkPendingTranscript = "";
+  vs.talkAwaitingReply = false;
+  vs.talkStatusMessage = null;
+  vs.talkLastAssistantMessage = null;
+  if (vs.sttRecording) {
+    stopStt();
+  }
+  vs.sttRecording = false;
+  vs.sttInterimText = "";
+  if (options?.stopSpeech !== false) {
+    stopTts();
+  }
+  requestUpdate();
+}
+
+function findLastAssistantMessage(messages: unknown[]): unknown | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i] as Record<string, unknown>;
+    const role = typeof message.role === "string" ? message.role : "";
+    if (normalizeRoleForGrouping(role) === "assistant") {
+      return messages[i];
+    }
+  }
+  return null;
+}
+
+function queueTalkFlush(
+  props: ChatProps,
+  requestUpdate: () => void,
+  getDraft: () => string,
+  delayMs = TALK_SILENCE_TIMEOUT_MS,
+) {
+  clearTalkSilenceTimer();
+  vs.talkSilenceTimer = window.setTimeout(() => {
+    vs.talkSilenceTimer = null;
+    flushTalkTranscript(props, requestUpdate, getDraft);
+  }, delayMs);
+}
+
+function queueTalkTranscript(
+  text: string,
+  props: ChatProps,
+  requestUpdate: () => void,
+  getDraft: () => string,
+) {
+  const cleaned = text.trim();
+  if (!cleaned) {
+    return;
+  }
+  vs.talkPendingTranscript = joinTalkText(vs.talkPendingTranscript, cleaned);
+  vs.talkStatusMessage = null;
+  setTalkPhase("listening", requestUpdate);
+  queueTalkFlush(props, requestUpdate, getDraft);
+}
+
+function scheduleTalkRestart(props: ChatProps, requestUpdate: () => void, getDraft: () => string) {
+  clearTalkRestartTimer();
+  if (!vs.talkEnabled || !props.connected || vs.talkAwaitingReply || isTtsSpeaking()) {
+    return;
+  }
+  vs.talkRestartTimer = window.setTimeout(() => {
+    vs.talkRestartTimer = null;
+    startTalkListening(props, requestUpdate, getDraft);
+  }, TALK_RESTART_DELAY_MS);
+}
+
+function startTalkListening(props: ChatProps, requestUpdate: () => void, getDraft: () => string) {
+  if (
+    !vs.talkEnabled ||
+    !props.connected ||
+    vs.sttRecording ||
+    vs.talkAwaitingReply ||
+    isTtsSpeaking()
+  ) {
+    return;
+  }
+
+  const started = startStt({
+    onTranscript: (text, isFinal) => {
+      const cleaned = text.trim();
+      if (!cleaned) {
+        return;
+      }
+      if (isFinal) {
+        vs.sttInterimText = "";
+        queueTalkTranscript(cleaned, props, requestUpdate, getDraft);
+      } else {
+        vs.sttInterimText = cleaned;
+        requestUpdate();
+      }
+    },
+    onStart: () => {
+      vs.sttRecording = true;
+      vs.talkStatusMessage = null;
+      setTalkPhase("listening", requestUpdate, { force: true });
+    },
+    onEnd: () => {
+      vs.sttRecording = false;
+      vs.sttInterimText = "";
+      requestUpdate();
+      if (vs.talkEnabled && !vs.talkAwaitingReply && !isTtsSpeaking()) {
+        scheduleTalkRestart(props, requestUpdate, getDraft);
+      }
+    },
+    onError: (error) => {
+      vs.sttRecording = false;
+      vs.sttInterimText = "";
+      vs.talkStatusMessage = `Voice input error: ${error}`;
+      requestUpdate();
+      if (vs.talkEnabled && !vs.talkAwaitingReply) {
+        scheduleTalkRestart(props, requestUpdate, getDraft);
+      }
+    },
+  });
+
+  if (!started) {
+    vs.talkEnabled = false;
+    vs.talkPhase = "idle";
+    vs.talkStatusMessage = "Browser speech recognition is not available here.";
+    requestUpdate();
+  }
+}
+
+function flushTalkTranscript(props: ChatProps, requestUpdate: () => void, getDraft: () => string) {
+  const pending = vs.talkPendingTranscript.trim();
+  if (!pending) {
+    return;
+  }
+  if (!props.connected) {
+    vs.talkStatusMessage = "Reconnect to keep talking.";
+    requestUpdate();
+    return;
+  }
+  if (props.sending || props.stream !== null || props.canAbort) {
+    vs.talkStatusMessage = "Waiting for the current reply...";
+    requestUpdate();
+    queueTalkFlush(props, requestUpdate, getDraft, 600);
+    return;
+  }
+
+  const nextDraft = joinTalkText(getDraft(), pending);
+  clearTalkSilenceTimer();
+  vs.talkPendingTranscript = "";
+  vs.talkAwaitingReply = true;
+  vs.talkStatusMessage = null;
+  vs.talkLastAssistantMessage = null;
+  if (vs.sttRecording) {
+    stopStt();
+  }
+  vs.sttRecording = false;
+  vs.sttInterimText = "";
+  setTalkPhase("thinking", requestUpdate, { force: true });
+  props.onDraftChange(nextDraft);
+  props.onSend();
+}
+
+function maybeSpeakTalkReply(props: ChatProps, requestUpdate: () => void, getDraft: () => string) {
+  if (!vs.talkEnabled || !vs.talkAwaitingReply) {
+    return;
+  }
+  if (props.stream !== null || props.canAbort) {
+    setTalkPhase("thinking", requestUpdate);
+    return;
+  }
+  const lastAssistantMessage = findLastAssistantMessage(props.messages);
+  if (!lastAssistantMessage || lastAssistantMessage === vs.talkLastAssistantMessage) {
+    if (props.error) {
+      vs.talkAwaitingReply = false;
+      vs.talkStatusMessage = props.error;
+      setTalkPhase("listening", requestUpdate, { force: true });
+      scheduleTalkRestart(props, requestUpdate, getDraft);
+    }
+    return;
+  }
+
+  vs.talkLastAssistantMessage = lastAssistantMessage;
+  const text = extractText(lastAssistantMessage)?.trim() ?? "";
+  if (!text) {
+    vs.talkAwaitingReply = false;
+    vs.talkStatusMessage = null;
+    setTalkPhase("listening", requestUpdate, { force: true });
+    scheduleTalkRestart(props, requestUpdate, getDraft);
+    return;
+  }
+
+  setTalkPhase("speaking", requestUpdate, { force: true });
+  void playTalkReply(text, props, requestUpdate, getDraft);
+}
+
+async function playTalkReply(
+  text: string,
+  props: ChatProps,
+  requestUpdate: () => void,
+  getDraft: () => string,
+) {
+  const finalizeSuccess = () => {
+    if (!vs.talkEnabled) {
+      return;
+    }
+    vs.talkAwaitingReply = false;
+    vs.talkStatusMessage = null;
+    setTalkPhase("listening", requestUpdate, { force: true });
+    scheduleTalkRestart(props, requestUpdate, getDraft);
+  };
+
+  const finalizeError = (message: string) => {
+    if (!vs.talkEnabled) {
+      return;
+    }
+    vs.talkAwaitingReply = false;
+    vs.talkStatusMessage = message;
+    setTalkPhase("listening", requestUpdate, { force: true });
+    scheduleTalkRestart(props, requestUpdate, getDraft);
+  };
+
+  if (props.onTalkTts) {
+    try {
+      const result = await props.onTalkTts(text);
+      const audioUrl = result?.audioUrl?.trim();
+      if (audioUrl) {
+        const started = await speakAudioUrl(audioUrl, {
+          onStart: () => {
+            setTalkPhase("speaking", requestUpdate, { force: true });
+          },
+          onEnd: finalizeSuccess,
+          onError: (error) => finalizeError(`Speech output failed: ${error}`),
+        });
+        if (started) {
+          return;
+        }
+      }
+    } catch (err) {
+      finalizeError(`Speech output failed: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+  }
+
+  if (!isTtsSupported()) {
+    finalizeError("Browser speech output is not available here.");
+    return;
+  }
+
+  const started = speakText(text, {
+    onStart: () => {
+      setTalkPhase("speaking", requestUpdate, { force: true });
+    },
+    onEnd: finalizeSuccess,
+    onError: (error) => finalizeError(`Speech output failed: ${error}`),
+  });
+
+  if (!started) {
+    finalizeError("Browser speech output could not start.");
+  }
+}
+
+function syncTalkMode(props: ChatProps, requestUpdate: () => void, getDraft: () => string) {
+  if (!vs.talkEnabled) {
+    return;
+  }
+  if (!props.connected) {
+    stopTalkMode(requestUpdate, { stopSpeech: true });
+    return;
+  }
+  if (vs.talkSessionKey !== props.sessionKey) {
+    clearTalkSilenceTimer();
+    clearTalkRestartTimer();
+    vs.talkSessionKey = props.sessionKey;
+    vs.talkPendingTranscript = "";
+    vs.talkAwaitingReply = false;
+    vs.talkLastAssistantMessage = null;
+    vs.talkStatusMessage = null;
+    requestUpdate();
+  }
+
+  maybeSpeakTalkReply(props, requestUpdate, getDraft);
+
+  if (!vs.talkAwaitingReply && !vs.sttRecording && !isTtsSpeaking()) {
+    scheduleTalkRestart(props, requestUpdate, getDraft);
+  }
+}
+
 /**
  * Reset chat view ephemeral state when navigating away.
  * Stops STT recording and clears search/slash UI that should not survive navigation.
@@ -178,6 +533,9 @@ export function resetChatViewState() {
   if (vs.sttRecording) {
     stopStt();
   }
+  stopTts();
+  clearTalkSilenceTimer();
+  clearTalkRestartTimer();
   Object.assign(vs, createChatEphemeralState());
 }
 
@@ -824,11 +1182,33 @@ export function renderChat(props: ChatProps) {
   const placeholder = props.connected
     ? hasAttachments
       ? "Add a message or paste more images..."
-      : `Message ${props.assistantName || "agent"} (Enter to send)`
+      : vs.talkEnabled && vs.talkPhase === "listening"
+        ? "Talk mode is listening..."
+        : vs.talkEnabled && vs.talkPhase === "thinking"
+          ? "Talk mode is waiting for a reply..."
+          : vs.talkEnabled && vs.talkPhase === "speaking"
+            ? "Talk mode is speaking..."
+            : `Message ${props.assistantName || "agent"} (Enter to send)`
     : "Connect to the gateway to start chatting...";
 
   const requestUpdate = props.onRequestUpdate ?? (() => {});
   const getDraft = props.getDraft ?? (() => props.draft);
+  syncTalkMode(props, requestUpdate, getDraft);
+
+  const voiceStatusText = vs.talkEnabled
+    ? vs.sttInterimText
+      ? `Heard: ${vs.sttInterimText}`
+      : vs.talkStatusMessage ??
+        (vs.talkPhase === "listening"
+          ? "Talk mode is listening."
+          : vs.talkPhase === "thinking"
+            ? "Talk mode is thinking."
+            : vs.talkPhase === "speaking"
+              ? "Talk mode is speaking."
+              : "Talk mode is ready.")
+    : vs.sttRecording && vs.sttInterimText
+      ? vs.sttInterimText
+      : "";
 
   const splitRatio = props.splitRatio ?? 0.6;
   const sidebarOpen = Boolean(props.sidebarOpen && props.onCloseSidebar);
@@ -1192,7 +1572,7 @@ export function renderChat(props: ChatProps) {
           @change=${(e: Event) => handleFileSelect(e, props)}
         />
 
-        ${vs.sttRecording && vs.sttInterimText ? html`<div class="agent-chat__stt-interim">${vs.sttInterimText}</div>` : nothing}
+        ${voiceStatusText ? html`<div class="agent-chat__voice-status">${voiceStatusText}</div>` : nothing}
 
         <textarea
           ${ref((el) => el && adjustTextareaHeight(el as HTMLTextAreaElement))}
@@ -1223,8 +1603,11 @@ export function renderChat(props: ChatProps) {
               isSttSupported()
                 ? html`
                   <button
-                    class="agent-chat__input-btn ${vs.sttRecording ? "agent-chat__input-btn--recording" : ""}"
+                    class="agent-chat__input-btn ${vs.sttRecording && !vs.talkEnabled ? "agent-chat__input-btn--active" : ""}"
                     @click=${() => {
+                      if (vs.talkEnabled) {
+                        return;
+                      }
                       if (vs.sttRecording) {
                         stopStt();
                         vs.sttRecording = false;
@@ -1264,10 +1647,46 @@ export function renderChat(props: ChatProps) {
                         }
                       }
                     }}
-                    title=${vs.sttRecording ? "Stop recording" : "Voice input"}
-                    ?disabled=${!props.connected}
+                    title=${vs.talkEnabled ? "Talk mode is active" : vs.sttRecording ? "Stop recording" : "Voice input"}
+                    ?disabled=${!props.connected || vs.talkEnabled}
                   >
                     ${vs.sttRecording ? icons.micOff : icons.mic}
+                  </button>
+                `
+                : nothing
+            }
+
+            ${
+              isSttSupported()
+                ? html`
+                  <button
+                    class="agent-chat__input-btn ${vs.talkEnabled ? "agent-chat__input-btn--active" : ""}"
+                    @click=${() => {
+                      if (vs.talkEnabled) {
+                        stopTalkMode(requestUpdate);
+                        return;
+                      }
+                      if (vs.sttRecording) {
+                        stopStt();
+                        vs.sttRecording = false;
+                        vs.sttInterimText = "";
+                      }
+                      clearTalkSilenceTimer();
+                      clearTalkRestartTimer();
+                      vs.talkEnabled = true;
+                      vs.talkPhase = "listening";
+                      vs.talkPendingTranscript = "";
+                      vs.talkAwaitingReply = false;
+                      vs.talkStatusMessage = null;
+                      vs.talkLastAssistantMessage = null;
+                      vs.talkSessionKey = props.sessionKey;
+                      requestUpdate();
+                      startTalkListening(props, requestUpdate, getDraft);
+                    }}
+                    title=${vs.talkEnabled ? "Stop talk mode" : "Start talk mode"}
+                    ?disabled=${!props.connected}
+                  >
+                    ${icons.radio}
                   </button>
                 `
                 : nothing

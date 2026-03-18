@@ -56,6 +56,13 @@ if [[ ! -f "$in" ]]; then
   exit 1
 fi
 
+if [[ "${OPENAI_API_KEY:-}" == "" && -f /home/sandbox/.openclaw-secrets ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /home/sandbox/.openclaw-secrets
+  set +a
+fi
+
 if [[ "${OPENAI_API_KEY:-}" == "" ]]; then
   echo "Missing OPENAI_API_KEY" >&2
   exit 1

@@ -1,0 +1,90 @@
+FROM openclaw:local
+
+USER root
+
+ARG GOGCLI_VERSION=0.12.0
+ARG SAG_VERSION=0.2.2
+ARG MIROCLI_VERSION=1.0.7
+ARG GH_VERSION=2.79.0
+ARG GO_VERSION=1.26.1
+ARG GO_ARM64_SHA256=a290581cfe4fe28ddd737dde3095f3dbeb7f2e4065cab4eae44dfc53b760c2f7
+ARG DOCKER_GPG_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+RUN --mount=type=cache,id=openclaw-skills-apt-cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=openclaw-skills-apt-lists,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl jq bsdextrautils pkg-config libasound2-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      arm64) gog_arch="linux_arm64" ;; \
+      amd64) gog_arch="linux_amd64" ;; \
+      *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/steipete/gogcli/releases/download/v${GOGCLI_VERSION}/gogcli_${GOGCLI_VERSION}_${gog_arch}.tar.gz" -o /tmp/gogcli.tgz; \
+    tar -xzf /tmp/gogcli.tgz -C /usr/local/bin gog; \
+    chmod 755 /usr/local/bin/gog; \
+    rm -f /tmp/gogcli.tgz
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$arch" = "arm64" ]; then \
+      curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-arm64.tar.gz" -o /tmp/go.tgz; \
+      echo "${GO_ARM64_SHA256}  /tmp/go.tgz" | sha256sum -c -; \
+      rm -rf /usr/local/go; \
+      tar -xzf /tmp/go.tgz -C /usr/local; \
+      rm -f /tmp/go.tgz; \
+      curl -fsSL "https://github.com/steipete/sag/archive/refs/tags/v${SAG_VERSION}.tar.gz" -o /tmp/sag.tgz; \
+      mkdir -p /tmp/sag-src; \
+      tar -xzf /tmp/sag.tgz -C /tmp/sag-src --strip-components=1; \
+      cd /tmp/sag-src; \
+      PATH="/usr/local/go/bin:${PATH}" GOBIN=/usr/local/bin go build -ldflags="-s -w" -o /usr/local/bin/sag ./cmd/sag; \
+      rm -rf /tmp/sag.tgz /tmp/sag-src; \
+    elif [ "$arch" = "amd64" ]; then \
+      curl -fsSL "https://github.com/steipete/sag/releases/download/v${SAG_VERSION}/sag_${SAG_VERSION}_linux_amd64.tar.gz" -o /tmp/sag.tgz; \
+      tar -xzf /tmp/sag.tgz -C /usr/local/bin sag; \
+      chmod 755 /usr/local/bin/sag; \
+      rm -f /tmp/sag.tgz; \
+    else \
+      echo "Unsupported architecture: $arch" >&2; \
+      exit 1; \
+    fi
+
+RUN npm install -g "mirocli@${MIROCLI_VERSION}" && \
+    npm cache clean --force
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      arm64) gh_arch="arm64" ;; \
+      amd64) gh_arch="amd64" ;; \
+      *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${gh_arch}.tar.gz" -o /tmp/gh.tgz; \
+    mkdir -p /tmp/gh-src; \
+    tar -xzf /tmp/gh.tgz -C /tmp/gh-src --strip-components=1; \
+    install -m 755 /tmp/gh-src/bin/gh /usr/local/bin/gh; \
+    rm -rf /tmp/gh.tgz /tmp/gh-src
+
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg; \
+    install -m 0755 -d /etc/apt/keyrings; \
+    curl -fsSL https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc; \
+    actual_fingerprint="$(gpg --batch --show-keys --with-colons /tmp/docker.gpg.asc | grep '^fpr:' | cut -d: -f10 | head -n 1 | tr '[:lower:]' '[:upper:]')"; \
+    if [ -z "$actual_fingerprint" ] || [ "$actual_fingerprint" != "$DOCKER_GPG_FINGERPRINT" ]; then \
+      echo "Docker apt key fingerprint mismatch" >&2; \
+      exit 1; \
+    fi; \
+    gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.gpg.asc; \
+    rm -f /tmp/docker.gpg.asc; \
+    chmod a+r /etc/apt/keyrings/docker.gpg; \
+    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable\n' "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.list; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin; \
+    rm -rf /var/lib/apt/lists/*
+
+USER node
